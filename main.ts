@@ -1,11 +1,13 @@
 // Nonogram solver for make.fun's "Build the best nonogram solver, 2 December 2026".
 // One program, no dependencies, no network, no reading outside /input.
-// Method: exact line solving (forward/backward DP over block placements),
-// full probing (try every unknown cell both ways, keep what both trials agree on),
-// and depth-first search over the most constrained line, with a wall-clock
-// budget per puzzle and a global 55s budget for the whole set. If a puzzle is
-// not solved within its budget the answer is the deterministic line+probe
-// partial grid (unknown cells written as '.'), so two runs write the same bytes.
+// Method: exact line solving (forward/backward DP over block placements), then
+// depth-first search guided by loopy belief propagation: each row/column computes
+// exact per-cell fill marginals with a weighted forward-backward DP over its block
+// placements, rows and columns exchange extrinsic messages (damped, warm-started),
+// and at each node every cell BP is near-certain about is fixed in one batch (with
+// a single-cell branch on the most certain cell as fallback). Below a few hundred
+// unknowns, probing runs at each node to catch dead ends early. Search limits
+// are counted in line-DP runs, not time, so two runs write the same bytes.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -270,91 +272,303 @@ function probe(p, grid, st) {
   return 'stuck';
 }
 
-// ---------- search ----------
 
-// First unknown cell of the row or column with the fewest unknown cells.
-function branchCell(p, grid) {
-  const { width: W, height: H } = p;
-  let best = -1;
-  let bestCount = Infinity;
-  for (let y = 0; y < H; y++) {
-    let n = 0;
-    let first = -1;
-    for (let x = 0; x < W; x++) {
-      if (grid[y * W + x] === UNKNOWN) {
-        n++;
-        if (first < 0) first = y * W + x;
+// ---------- belief propagation ----------
+
+const CLAMP = 1e-4;
+let lmA = new Float64Array(0);
+let lmB = new Float64Array(0);
+
+// Weighted forward-backward over the block placements of one line.
+// `pin[i]` is the incoming probability that cell i is filled; `fixed[i]` its
+// known state. Writes into `post` the marginal P(filled) of each cell.
+// Returns false when no placement fits.
+function lineMarginals(L, pin, fixed, clue, post, F, B, diff) {
+  const k = clue.length;
+  const N = L + 1; // a virtual empty cell at index L
+  const a = lmA;
+  const b = lmB;
+  for (let i = 0; i < L; i++) {
+    if (fixed[i] === FILLED) {
+      a[i] = 0;
+      b[i] = 1;
+    } else if (fixed[i] === EMPTY) {
+      a[i] = 1;
+      b[i] = 0;
+    } else {
+      const q = pin[i];
+      if (q >= 0.5) {
+        b[i] = 1;
+        a[i] = (1 - q) / q;
+      } else {
+        a[i] = 1;
+        b[i] = q / (1 - q);
       }
     }
-    if (n > 0 && n < bestCount) {
-      bestCount = n;
-      best = first;
+  }
+  a[L] = 1;
+  b[L] = 0;
+  const S = N + 1;
+  // F[j*S+i]: weight of cells [0,i) holding exactly blocks 0..j-1, each with its trailing empty.
+  F.fill(0, 0, (k + 1) * S);
+  F[0] = 1;
+  for (let j = 0; j <= k; j++) {
+    const len = j < k ? clue[j] : 0;
+    for (let i = 0; i < N; i++) {
+      const f = F[j * S + i];
+      if (f === 0) continue;
+      F[j * S + i + 1] += f * a[i];
+      if (j < k && i + len < N) {
+        let w = f * a[i + len];
+        for (let t = i; t < i + len && w !== 0; t++) w *= b[t];
+        if (w !== 0) F[(j + 1) * S + i + len + 1] += w;
+      }
     }
   }
-  for (let x = 0; x < W; x++) {
-    let n = 0;
-    let first = -1;
+  const Z = F[k * S + N];
+  if (!(Z > 0)) return false;
+  B.fill(0, 0, (k + 1) * S);
+  B[k * S + N] = 1;
+  for (let j = k; j >= 0; j--) {
+    const len = j < k ? clue[j] : 0;
+    for (let i = N - 1; i >= 0; i--) {
+      let v = a[i] * B[j * S + i + 1];
+      if (j < k && i + len < N) {
+        let w = B[(j + 1) * S + i + len + 1];
+        if (w !== 0) {
+          w *= a[i + len];
+          for (let t = i; t < i + len && w !== 0; t++) w *= b[t];
+          v += w;
+        }
+      }
+      B[j * S + i] = v;
+    }
+  }
+  diff.fill(0, 0, N + 1);
+  for (let j = 0; j < k; j++) {
+    const len = clue[j];
+    for (let s = 0; s + len < N; s++) {
+      const f = F[j * S + s];
+      if (f === 0) continue;
+      const nb = B[(j + 1) * S + s + len + 1];
+      if (nb === 0) continue;
+      let w = f * nb * a[s + len];
+      for (let t = s; t < s + len && w !== 0; t++) w *= b[t];
+      if (w === 0) continue;
+      diff[s] += w;
+      diff[s + len] -= w;
+    }
+  }
+  let run = 0;
+  for (let i = 0; i < L; i++) {
+    run += diff[i];
+    let q = run / Z;
+    if (q < 0) q = 0;
+    else if (q > 1) q = 1;
+    post[i] = q;
+  }
+  return true;
+}
+
+// Extrinsic message: the posterior divided by the incoming message, in odds.
+function extrinsic(post, pin) {
+  const pp = Math.min(1 - 1e-12, Math.max(1e-12, post));
+  const o = (pp / (1 - pp)) / (pin / (1 - pin));
+  let m = o / (1 + o);
+  if (m < CLAMP) m = CLAMP;
+  else if (m > 1 - CLAMP) m = 1 - CLAMP;
+  return m;
+}
+
+// Runs up to `iters` BP sweeps on the partial grid. r2c[cell] / c2r[cell] hold
+// the P(filled) messages from the row / column factor into the cell.
+// Returns false when some line has no placement left.
+function runBP(p, grid, bp, iters) {
+  const { width: W, height: H, rows, cols } = p;
+  const { r2c, c2r, pin, fixed, post, F, B, diff } = bp;
+  const damp = bp.damp;
+  for (let it = 0; it < iters; it++) {
+    bp.work += H + W;
+    let delta = 0;
     for (let y = 0; y < H; y++) {
-      if (grid[y * W + x] === UNKNOWN) {
-        n++;
-        if (first < 0) first = y * W + x;
+      for (let x = 0; x < W; x++) {
+        pin[x] = c2r[y * W + x];
+        fixed[x] = grid[y * W + x];
+      }
+      if (!lineMarginals(W, pin, fixed, rows[y], post, F, B, diff)) return false;
+      for (let x = 0; x < W; x++) {
+        const c = y * W + x;
+        if (grid[c] !== UNKNOWN) {
+          r2c[c] = grid[c] === FILLED ? 1 - CLAMP : CLAMP;
+          continue;
+        }
+        const nm = damp * r2c[c] + (1 - damp) * extrinsic(post[x], pin[x]);
+        const d = Math.abs(nm - r2c[c]);
+        if (d > delta) delta = d;
+        r2c[c] = nm;
       }
     }
-    if (n > 0 && n < bestCount) {
-      bestCount = n;
-      best = first;
+    for (let x = 0; x < W; x++) {
+      for (let y = 0; y < H; y++) {
+        pin[y] = r2c[y * W + x];
+        fixed[y] = grid[y * W + x];
+      }
+      if (!lineMarginals(H, pin, fixed, cols[x], post, F, B, diff)) return false;
+      for (let y = 0; y < H; y++) {
+        const c = y * W + x;
+        if (grid[c] !== UNKNOWN) {
+          c2r[c] = grid[c] === FILLED ? 1 - CLAMP : CLAMP;
+          continue;
+        }
+        const nm = damp * c2r[c] + (1 - damp) * extrinsic(post[y], pin[y]);
+        const d = Math.abs(nm - c2r[c]);
+        if (d > delta) delta = d;
+        c2r[c] = nm;
+      }
     }
+    if (delta < bp.tol) break;
   }
-  return best;
+  return true;
 }
 
-function countUnknown(grid) {
-  let n = 0;
-  for (let i = 0; i < grid.length; i++) if (grid[i] === UNKNOWN) n++;
-  return n;
+function makeBP(p) {
+  const n = p.width * p.height;
+  const M = Math.max(p.width, p.height);
+  let K = 0;
+  for (const c of p.rows) K = Math.max(K, c.length);
+  for (const c of p.cols) K = Math.max(K, c.length);
+  const S = M + 2;
+  lmA = new Float64Array(M + 1);
+  lmB = new Float64Array(M + 1);
+  return {
+    r2c: new Float64Array(n).fill(0.5),
+    c2r: new Float64Array(n).fill(0.5),
+    pin: new Float64Array(M),
+    fixed: new Int8Array(M),
+    post: new Float64Array(M),
+    F: new Float64Array((K + 1) * S),
+    B: new Float64Array((K + 1) * S),
+    diff: new Float64Array(M + 2),
+    damp: 0.5,
+    work: 0,
+    tol: 1e-3,
+  };
 }
 
-// Depth-first search. Probing runs at a node only while the grid still has
-// few enough unknowns for it to be cheap; large grids search on line solving
-// alone. Returns true when `grid` holds a solution.
-function dfs(p, grid, st) {
-  if (st.timedOut || st.work > st.workLimit) return false;
-  const s = lineSolve(p, grid, st);
+// Belief that a cell is filled: both messages combined.
+function belief(bp, c) {
+  const a = bp.r2c[c];
+  const b = bp.c2r[c];
+  const f = a * b;
+  return f / (f + (1 - a) * (1 - b));
+}
+
+// ---------- search guided by BP ----------
+
+// Depth-first search: line-solve, run BP, branch on the most certain unknown
+// cell, trying the value BP prefers first.
+function dfs(p, grid, st, bp, cell = -1) {
+  if (st.timedOut) return false;
+  if (st.work + bp.work > st.workLimit) {
+    st.timedOut = true;
+    return false;
+  }
+  let dr = null;
+  let dc = null;
+  if (cell >= 0) {
+    dr = new Uint8Array(p.height);
+    dc = new Uint8Array(p.width);
+    dr[(cell / p.width) | 0] = 1;
+    dc[cell % p.width] = 1;
+  }
+  const s = lineSolve(p, grid, st, dr, dc);
   if (s === 'contradiction' || st.timedOut) return false;
   if (s === 'solved') return true;
-  if (countUnknown(grid) <= 1500) {
+  st.nodes++;
+  let unk = 0;
+  for (let c = 0; c < grid.length; c++) if (grid[c] === UNKNOWN) unk++;
+  if (unk <= st.probeAt) {
     const ps = probe(p, grid, st);
     if (ps === 'contradiction' || st.timedOut) return false;
     if (ps === 'solved') return true;
   }
-  const cell = branchCell(p, grid);
-  if (cell < 0) return verify(p, grid);
-  for (const v of [FILLED, EMPTY]) {
+  if (!runBP(p, grid, bp, st.bpIters)) return false;
+  let best = -1;
+  let bestConf = -1;
+  let bestVal = FILLED;
+  for (let c = 0; c < grid.length; c++) {
+    if (grid[c] !== UNKNOWN) continue;
+    const q = belief(bp, c);
+    const conf = Math.abs(q - 0.5);
+    if (conf > bestConf) {
+      bestConf = conf;
+      best = c;
+      bestVal = q >= 0.5 ? FILLED : EMPTY;
+    }
+  }
+  if (best < 0) return verify(p, grid);
+  // Batch decision: every cell BP is near-certain about, set at once.
+  if (st.batch > 0) {
     const g = grid.slice();
-    g[cell] = v;
-    if (dfs(p, g, st)) {
+    let n = 0;
+    for (let c = 0; c < grid.length; c++) {
+      if (grid[c] !== UNKNOWN) continue;
+      const q = belief(bp, c);
+      if (q > 1 - st.batch) { g[c] = FILLED; n++; }
+      else if (q < st.batch) { g[c] = EMPTY; n++; }
+    }
+    if (n >= 2) {
+      if (dfs(p, g, st, bp, -1)) {
+        grid.set(g);
+        return true;
+      }
+      if (st.timedOut) return false;
+      st.batchFails++;
+    }
+  }
+  for (const v of [bestVal, bestVal === FILLED ? EMPTY : FILLED]) {
+    const g = grid.slice();
+    g[best] = v;
+    if (dfs(p, g, st, bp, best)) {
       grid.set(g);
       return true;
     }
     if (st.timedOut) return false;
+    st.backtracks++;
   }
   return false;
 }
 
 // ---------- driver ----------
 
+// Attempts, tried in order until one solves the puzzle. Each has a work
+// quota (line DP runs) so results never depend on machine speed.
+const ATTEMPTS = [
+  { bpIters: 3, probeAt: 400, damp: 0.5, quota: 350000, batch: 1e-6 },
+  { bpIters: 10, probeAt: 1000, damp: 0.7, quota: 250000, batch: 0 },
+  { bpIters: 5, probeAt: 2000, damp: 0.3, quota: 250000, batch: 0 },
+];
+
 function solvePuzzle(p, globalDeadline) {
   const cells = p.width * p.height;
-  const cap = cells <= 800 ? 3000 : cells <= 2500 ? 6000 : 8000;
-  const deadline = Math.min(Date.now() + cap, globalDeadline);
-  const st = { work: 0, workLimit: 2000000, deadline, timedOut: false };
   const grid = new Int8Array(cells);
-  let s = lineSolve(p, grid, st);
-  if (s === 'stuck') s = probe(p, grid, st);
-  if (s === 'stuck') {
-    const root = grid.slice();
-    const ok = dfs(p, grid, st);
-    if (!ok) grid.set(root);
+  const st0 = { work: 0, workLimit: 1e12, deadline: globalDeadline, timedOut: false };
+  let s = lineSolve(p, grid, st0);
+  if (s === 'stuck' && cells <= 1000) s = probe(p, grid, st0);
+  if (s !== 'stuck') return grid;
+  const root = grid.slice();
+  for (const a of ATTEMPTS) {
+    if (Date.now() > globalDeadline) break;
+    const st = { work: 0, workLimit: a.quota, deadline: globalDeadline, timedOut: false, nodes: 0, backtracks: 0, batchFails: 0, batch: a.batch, bpIters: a.bpIters, probeAt: a.probeAt };
+    const bp = makeBP(p);
+    bp.damp = a.damp;
+    const g = root.slice();
+    const ok = dfs(p, g, st, bp);
+    if (process.env.NG_DEBUG) console.error('  attempt work', st.work + bp.work, 'nodes', st.nodes, 'bt', st.backtracks, 'bf', st.batchFails, 'ok', ok);
+    if (ok && verify(p, g)) {
+      grid.set(g);
+      return grid;
+    }
   }
   return grid;
 }
@@ -362,10 +576,12 @@ function solvePuzzle(p, globalDeadline) {
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const start = Date.now();
-const globalDeadline = start + 55000;
+const globalDeadline = start + 56000;
 for (const id of readdirSync(I).sort()) {
+  const t = Date.now();
   const p = parsePuzzle(readFileSync(join(I, id, 'puzzle.txt'), 'utf8'));
   const grid = solvePuzzle(p, globalDeadline);
+  if (process.env.NG_DEBUG) console.error(id, Date.now() - t, 'ms');
   const rows = [];
   for (let y = 0; y < p.height; y++) {
     let row = '';
