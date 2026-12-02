@@ -1,1 +1,50 @@
-import{mkdirSync,readdirSync,readFileSync,writeFileSync}from"node:fs";import{join}from"node:path";import{brotliDecompressSync}from"node:zlib";new Function("K","g","C","R","N",brotliDecompressSync(Buffer.from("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","base64")).toString())(mkdirSync,readdirSync,readFileSync,writeFileSync,join);
+import{readdirSync as RD,readFileSync as RF,writeFileSync as WF,mkdirSync as MD}from'node:fs';
+let W,H,R,C,N,a,b,F,K,df,cf,ce,po,pi,fx,r2c,c2r,st;
+const I=process.env.MAKEFUN_INPUT_DIR??'/input',O=process.env.MAKEFUN_OUTPUT_DIR??'/output',Q=35e4,DL=Date.now()+56e3,E=1e-4;
+function L(n,cl){let k=cl.length,M=n+1,S=M+1,i,j,t,f,w,l,Z,r=0,q;
+for(i=0;i<n;i++){q=fx[i];if(q==1)a[i]=0,b[i]=1;else if(q==2)a[i]=1,b[i]=0;else q=pi[i],q<.5?(a[i]=1,b[i]=q/(1-q)):(b[i]=1,a[i]=(1-q)/q)}
+a[n]=1;b[n]=0;F.fill(0);K.fill(0);F[0]=1;K[k*S+M]=1;
+for(j=0;j<=k;j++){l=cl[j];for(i=0;i<M;i++)if(f=F[j*S+i]){F[j*S+i+1]+=f*a[i];if(j<k&&i+l<M){w=f*a[i+l];for(t=i;t<i+l;t++)w*=b[t];F[(j+1)*S+i+l+1]+=w}}}
+if(!((Z=F[k*S+M])>0))return 0;
+for(j=k;j>=0;j--){l=cl[j];for(i=M-1;i>=0;i--){f=a[i]*K[j*S+i+1];if(j<k&&i+l<M&&(w=K[(j+1)*S+i+l+1])){w*=a[i+l];for(t=i;t<i+l;t++)w*=b[t];f+=w}K[j*S+i]=f}}
+df.fill(0);cf.fill(0);ce.fill(0);
+for(j=0;j<=k;j++)for(i=0;i<n;i++)if(F[j*S+i]*a[i]*K[j*S+i+1]>0)ce[i]=1;
+for(j=0;j<k;j++){l=cl[j];for(i=0;i+l<M;i++)if(f=F[j*S+i]){w=f*K[(j+1)*S+i+l+1]*a[i+l];for(t=i;t<i+l;t++)w*=b[t];if(w>0){df[i]+=w;df[i+l]-=w;cf[i]++;cf[i+l]--;ce[i+l]=1}}}
+for(i=0;i<n;i++){r+=df[i];q=r/Z;po[i]=q<0?0:q>1?1:q;if(i)cf[i]+=cf[i-1]}return 1}
+function P(g,c){let d=new Uint8Array(H+W),z,o,s,n,i,v,m=1;
+if(c<0)d.fill(1);else d[c/W|0]=d[H+c%W]=1;
+while(m){m=0;for(z=0;z<H+W;z++)if(d[z]){d[z]=0;
+if(++st.w>Q||Date.now()>DL)return st.t=1,0;
+o=z<H?z*W:z-H;s=z<H?1:W;n=z<H?W:H;
+for(i=0;i<n;i++)fx[i]=g[o+i*s],pi[i]=.5;
+if(!L(n,z<H?R[z]:C[z-H]))return 0;
+for(i=0;i<n;i++)if(!fx[i]){v=cf[i]?ce[i]?0:1:ce[i]?2:3;if(v>2)return 0;if(v)g[o+i*s]=v,d[z<H?H+i:i]=1,m=1}}}
+return 1}
+function U(g){let u=0;for(const v of g)u+=!v;return u}
+function PR(g){let m=1,c,k,x,y,p,q;
+while(m){m=0;for(c=0;c<N;c++)if(!g[c]){
+x=g.slice();x[c]=1;p=P(x,c);if(st.t)return 0;
+y=g.slice();y[c]=2;q=P(y,c);if(st.t)return 0;
+if(!p&&!q)return 0;
+if(!p||!q){g.set(p?x:y);m=1}else{for(k=0;k<N;k++)if(!g[k]&&x[k]&&x[k]==y[k])g[k]=x[k],m=2;if(m>1&&!P(g,-1))return 0}}}
+return 1}
+function BP(g){for(let it=0;it<3;it++){st.w+=H+W;for(let z=0;z<H+W;z++){let r=z<H,o=r?z*W:z-H,s=r?1:W,n=r?W:H,i,c,p,q,x,A=r?c2r:r2c,B=r?r2c:c2r;
+for(i=0;i<n;i++)c=o+i*s,fx[i]=g[c],pi[i]=A[c];
+if(!L(n,r?R[z]:C[z-H]))return 0;
+for(i=0;i<n;i++){c=o+i*s;if(g[c])B[c]=g[c]==1?1-E:E;else{p=Math.min(1-1e-12,Math.max(1e-12,po[i]));q=pi[i];x=p/(1-p)/(q/(1-q));x/=1+x;B[c]=(B[c]+Math.min(1-E,Math.max(E,x)))/2}}}}return 1}
+function S(g,c){if(!P(g,c))return 0;if(!U(g))return 1;
+if(U(g)<=400){if(!PR(g))return 0;if(!U(g))return 1}
+if(!BP(g))return 0;
+let h=g.slice(),k=0,bc=-1,bv=-1,bq=1,j,v,x,y,q;
+for(j=0;j<N;j++)if(!g[j]){x=r2c[j];y=c2r[j];q=x*y/(x*y+(1-x)*(1-y));if(q>1-1e-6)h[j]=1,k++;else if(q<1e-6)h[j]=2,k++;if((v=Math.abs(q-.5))>bv)bv=v,bc=j,bq=q<.5?2:1}
+if(k>1&&S(h,-1))return g.set(h),1;
+if(st.t)return 0;
+for(v of[bq,3-bq]){h=g.slice();h[bc]=v;if(S(h,bc))return g.set(h),1;if(st.t)return 0}return 0}
+for(const id of RD(I).sort()){let t=RF(I+'/'+id+'/puzzle.txt','utf8').trim().split('\n'),cl=l=>l.trim()=='0'?[]:l.trim().split(/\s+/).map(Number);
+[W,H]=t[0].split(' ').map(Number);R=t.slice(1,1+H).map(cl);C=t.slice(1+H,1+H+W).map(cl);N=W*H;
+let m=Math.max(W,H)+2,k=Math.max(...R.concat(C).map(x=>x.length))+1,f=()=>new Float64Array(m);
+a=f();b=f();df=f();po=f();pi=f();F=new Float64Array(k*(m+1));K=new Float64Array(k*(m+1));cf=new Int32Array(m);ce=new Uint8Array(m);fx=new Int8Array(m);
+r2c=new Float64Array(N).fill(.5);c2r=new Float64Array(N).fill(.5);st={w:0,t:0};
+let g=new Int8Array(N);S(g,-1);
+MD(O+'/'+id,{recursive:true});
+WF(O+'/'+id+'/solution.txt',Array.from({length:H},(_,y)=>Array.from(g.subarray(y*W,y*W+W),v=>v==1?'#':'.').join('')).join('\n')+'\n')}
